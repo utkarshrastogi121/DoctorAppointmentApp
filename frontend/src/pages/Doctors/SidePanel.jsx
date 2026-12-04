@@ -1,13 +1,17 @@
-import { BASE_URL, token } from "../../../config"
+import { BASE_URL } from "../../../config"
+import { useContext } from "react"
+import { authContext } from "../../context/AuthContext"
 import convertTime from "../../utils/convertTime"
 import { toast } from "react-toastify"
 
 const SidePanel = ({doctorId, ticketPrice, timeSlots}) => {
 
+    const { token } = useContext(authContext)
+
     const bookingHandler= async ()=>{
         try {
             const res = await fetch(`${BASE_URL}/bookings/checkout-session/${doctorId}`,{
-                method:'post',
+                method:'POST',
                 headers:{
                     Authorization:`Bearer ${token}`
                 }
