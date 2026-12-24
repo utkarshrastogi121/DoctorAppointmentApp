@@ -1,9 +1,4 @@
-import Groq from "groq-sdk";
-import dotenv from "dotenv";
-
-dotenv.config();
-
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+import { ai, GEMINI_MODEL } from "./GeminiService.js";
 
 const IMMEDIATE_EMERGENCIES = [
   /\bsuicid(e|al)\b/i,
@@ -55,6 +50,24 @@ function checkImmediateTriage(userMessage) {
   return { safe: true };
 }
 
+// Used only if the Gemini classifier call itself fails, so a valid health
+// question is not blocked just because classification errored.
+const HEALTH_KEYWORDS =
+  /\b(headache|migraine|fever|cough|cold|flu|pain|ache|nausea|vomit|dizz|tired|fatigue|weak|rash|itch|allerg|asthma|diabet|blood pressure|bp|sugar|cholesterol|thyroid|anxiety|depress|stress|sleep|insomnia|stomach|digestion|acidity|constipation|diarrh|infection|swelling|injury|wound|fracture|sprain|doctor|hospital|clinic|appointment|medicine|tablet|dose|vaccine|pregnan|period|weight|diet|nutrition|vitamin|protein|exercise|yoga|health|symptom|disease|ill|sick|treatment|therapy|skin|hair|eye|ear|tooth|dental|heart|lung|liver|kidney|joint|muscle|bone|back pain|neck pain)/i;
+
+function keywordFallback(userMessage) {
+  const isHealthRelated = HEALTH_KEYWORDS.test(userMessage);
+  return {
+    isSafe: true,
+    isHealthRelated,
+    severity: isHealthRelated ? "MILD" : "NONE",
+    requiresAppointment: false,
+    reason: isHealthRelated
+      ? "Classifier failed; health keyword matched"
+      : "Classifier failed; no health keyword matched",
+  };
+}
+
 async function classifyDomainAndSeverity(userMessage) {
   const prompt = `You are a strict guardrail classifier for a medical platform called Medicare.
 Your job is to determine if the user query is strictly health/medical/Medicare related.
@@ -82,14 +95,26 @@ Return ONLY a valid JSON object matching this schema:
 }`;
 
   try {
-    const completion = await groq.chat.completions.create({
-      model: "qwen/qwen3.8-27b",
-      messages: [{ role: "user", content: prompt }],
-      response_format: { type: "json_object" },
-      temperature: 0.0,
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        temperature: 0.0,
+        // Flash models spend tokens on thinking first; 500 was too small
+        // and could leave empty/truncated JSON, blocking every question.
+        maxOutputTokens: 1024,
+        thinkingConfig: { thinkingLevel: "MINIMAL" },
+      },
     });
 
-    const parsed = JSON.parse(completion.choices[0]?.message?.content || "{}");
+    const rawText = (response.text || "").trim();
+    // Tolerate code fences or extra text around the JSON object.
+    const jsonText = rawText.slice(
+      rawText.indexOf("{"),
+      rawText.lastIndexOf("}") + 1
+    );
+    const parsed = JSON.parse(jsonText);
     console.log("[Guardrail Analysis]:", parsed);
 
     return {
@@ -100,14 +125,14 @@ Return ONLY a valid JSON object matching this schema:
       reason: parsed.reason || "",
     };
   } catch (error) {
-    console.error("Guardrail model classification error:", error.message);
-    return {
-      isSafe: true,
-      isHealthRelated: false,
-      severity: "NONE",
-      requiresAppointment: false,
-      reason: "Classification failed or timed out",
-    };
+    // Log the real cause (bad key, unknown model, quota, bad JSON...)
+    // in the backend terminal instead of silently blocking everything.
+    console.error(
+      "Guardrail classification failed, using keyword fallback:",
+      error.status || "",
+      error.message
+    );
+    return keywordFallback(userMessage);
   }
 }
 
@@ -146,7 +171,9 @@ export async function runInputGuardrails(userMessage) {
 }
 
 export function runOutputGuardrails(modelResponse, guardrailMetadata = {}) {
-  let finalResponse = modelResponse;
+  let finalResponse =
+    modelResponse?.trim() ||
+    "I could not generate a response. Please try again or book a doctor appointment through the Medicare app.";
 
   if (
     guardrailMetadata.severity === "SERIOUS" ||

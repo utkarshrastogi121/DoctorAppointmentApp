@@ -1,5 +1,5 @@
 import Chat from '../models/ChatSchema.js'
-import { generateAIResponse } from '../Services/GroqService.js'
+import { generateAIResponse } from '../Services/GeminiService.js'
 import { runInputGuardrails, runOutputGuardrails } from '../Services/guardrailsService.js'
 
 export const chatWithAI = async (req, res) => {
